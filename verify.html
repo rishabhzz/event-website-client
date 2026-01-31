@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ticket Verification</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .scanner-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 250px;
+            height: 250px;
+            border: 2px solid #4CAF50;
+            border-radius: 8px;
+            pointer-events: none;
+        }
+
+        .highlight {
+            background-color: #ffeb3b; /* Yellow highlight */
+            transition: background-color 0.3s ease;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen flex flex-col">
+    <header class="bg-gray-800 py-6">
+        <h1 class="text-3xl font-bold text-center">🎟 Ticket Verification</h1>
+    </header>
+
+    <main class="flex-1 container mx-auto px-4 py-8 max-w-2xl">
+        <!-- Scanner Section -->
+        <div class="bg-gray-800 rounded-lg shadow-lg p-6 mb-6">
+            <div id="reader" class="relative">
+                <div class="scanner-overlay"></div>
+            </div>
+
+            <!-- Result Display -->
+            <div id="result" class="mt-6 text-center text-lg hidden"></div>
+
+            <!-- Controls -->
+            <div class="mt-6 flex justify-center space-x-4">
+                <button id="startBtn" class="bg-green-100 hover:bg-green-150 text-black px-6 py-2 rounded-lg transition-colors">
+                    Start Scanner
+                </button>
+                <button id="stopBtn" class="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded-lg transition-colors" disabled>
+                    Stop Scanner
+                </button>
+            </div>
+        </div>
+
+        <!-- Scanned Users List -->
+        <div class="bg-gray-800 rounded-lg shadow-lg p-6">
+            <h2 class="text-2xl font-bold mb-4">Scanned Users</h2>
+
+            <!-- Search Bar -->
+            <input type="text" id="searchInput" placeholder="Search by name or mobile..." class="w-full p-2 mb-4 rounded-lg bg-gray-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+
+            <!-- List of Scanned Users -->
+            <div id="scannedUsersList" class="space-y-2"></div>
+        </div>
+    </main>
+
+    <script>
+        // Initialize Firebase
+        const firebaseConfig = {
+            apiKey: "AIzaSyCmfnCeuDVUDQqP6jJRRwZ0H6Hfon5Gsvg",
+            authDomain: "priyanshu-event.firebaseapp.com",
+            databaseURL: "https://priyanshu-event-default-rtdb.firebaseio.com",
+            projectId: "priyanshu-event",
+            storageBucket: "priyanshu-event.firebasestorage.app",
+            messagingSenderId: "261601999194",
+            appId: "1:261601999194:web:cac595cb7d54a8eb239b63",
+            measurementId: "G-ZW72JDVDQF"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const database = firebase.database();
+
+        const resultDiv = document.getElementById('result');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const scannedUsersList = document.getElementById('scannedUsersList');
+        const searchInput = document.getElementById('searchInput');
+        let html5QrCode;
+
+        // Track scanned users
+        let scannedUsers = [];
+
+        // Fetch and display scanned users
+        function fetchScannedUsers() {
+            database.ref('tickets').on('value', (snapshot) => {
+                scannedUsers = [];
+                scannedUsersList.innerHTML = '';
+                snapshot.forEach((childSnapshot) => {
+                    const ticket = childSnapshot.val();
+                    if (ticket.scanned) {
+                        scannedUsers.push({ ...ticket, id: childSnapshot.key });
+                        displayUser(ticket, childSnapshot.key);
+                    }
+                });
+            });
+        }
+
+        // Display a user in the list
+        function displayUser(ticket, id) {
+            const userDiv = document.createElement('div');
+            userDiv.className = 'flex justify-between items-center p-3 bg-gray-700 rounded-lg';
+            userDiv.dataset.id = id; // Add data-id attribute for highlighting
+            userDiv.innerHTML = `
+                <div>
+                    <p class="font-bold">${ticket.name}</p>
+                    <p class="text-sm text-gray-400">${ticket.mobile}</p>
+                </div>
+                <button onclick="markAsNotScanned('${id}')" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 rounded-lg text-sm">
+                    Mark as Not Scanned
+                </button>
+            `;
+            scannedUsersList.appendChild(userDiv);
+        }
+
+        // Mark a ticket as not scanned
+        async function markAsNotScanned(id) {
+            await database.ref(`tickets/${id}`).update({ scanned: false });
+            fetchScannedUsers(); // Refresh the list
+        }
+
+        // Search functionality
+        searchInput.addEventListener('input', () => {
+            const query = searchInput.value.toLowerCase();
+            scannedUsersList.innerHTML = '';
+            scannedUsers.forEach((user) => {
+                if (user.name.toLowerCase().includes(query) || user.mobile.includes(query)) {
+                    displayUser(user, user.id);
+                }
+            });
+        });
+
+        // Handle QR code scan
+        async function handleScan(decodedText) {
+            try {
+                // Pause scanner during verification
+                html5QrCode.pause();
+                
+                // Verify ticket
+                const snapshot = await database.ref('tickets/' + decodedText).once('value');
+                const ticket = snapshot.val();
+
+                if (!ticket) {
+                    showResult('❌ Invalid Ticket', 'text-red-400');
+                } else if (ticket.scanned) {
+                    showResult('❌ Ticket Already Used', 'text-red-400');
+                    highlightUser(decodedText); // Highlight the user in the list
+                } else {
+                    await database.ref('tickets/' + decodedText).update({ scanned: true });
+                    showResult(`✅ Valid Ticket - Welcome ${ticket.name}`, 'text-green-400');
+                    fetchScannedUsers(); // Refresh the list
+                }
+            } catch (error) {
+                console.error(error);
+                showResult('⚠️ Error Scanning Ticket', 'text-red-400');
+            } finally {
+                // Resume scanning after 3 seconds
+                setTimeout(() => {
+                    html5QrCode.resume();
+                }, 3000);
+            }
+        }
+
+        // Highlight a user in the list
+        function highlightUser(id) {
+            const userDivs = scannedUsersList.querySelectorAll('div');
+            userDivs.forEach((div) => {
+                if (div.dataset.id === id) {
+                    div.classList.add('highlight');
+                    setTimeout(() => div.classList.remove('highlight'), 10000); // Remove highlight after 10 seconds
+                }
+            });
+        }
+
+        // Show result message
+        function showResult(message, colorClass) {
+            resultDiv.className = `text-center text-lg ${colorClass}`;
+            resultDiv.textContent = message;
+            resultDiv.classList.remove('hidden');
+            setTimeout(() => resultDiv.classList.add('hidden'), 3000);
+        }
+
+        // Start scanner
+        async function startScanner() {
+            try {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    throw new Error('Camera access not supported');
+                }
+
+                html5QrCode = new Html5Qrcode("reader");
+                await html5QrCode.start(
+                    { facingMode: "environment" },
+                    { fps: 10, qrbox: 250 },
+                    handleScan,
+                    () => {}
+                );
+
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                showResult('Scanner started successfully', 'text-green-400');
+            } catch (err) {
+                console.error("Scanner error:", err);
+                showResult('Failed to start scanner: ' + err.message, 'text-red-400');
+            }
+        }
+
+        // Stop scanner
+        async function stopScanner() {
+            try {
+                if (html5QrCode) {
+                    await html5QrCode.stop();
+                    startBtn.disabled = false;
+                    stopBtn.disabled = true;
+                    showResult('Scanner stopped', 'text-green-400');
+                }
+            } catch (err) {
+                console.error("Error stopping scanner:", err);
+                showResult('Error stopping scanner', 'text-red-400');
+            }
+        }
+
+        // Event listeners
+        startBtn.addEventListener('click', startScanner);
+        stopBtn.addEventListener('click', stopScanner);
+
+        // Initialize when page loads
+        window.addEventListener('load', () => {
+            if (navigator.mediaDevices) {
+                startScanner();
+                fetchScannedUsers(); // Load scanned users
+            } else {
+                showResult('Camera access not supported', 'text-red-400');
+            }
+        });
+    </script>
+</body>
+</html>
